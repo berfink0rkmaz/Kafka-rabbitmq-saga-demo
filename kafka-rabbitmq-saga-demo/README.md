@@ -37,8 +37,9 @@ order-service (CONFIRMED veya CANCELLED olunca)
 | order-service | 8081 | orders_db | Sipariş alır, saga sonucunu işler |
 | inventory-service | 8082 | inventory_db | Stok ayırır, gerekirse geri bırakır |
 | payment-service | 8084 | payment_db | Ödeme alır |
-| notification-service | 8083 | yok | E-posta gönderir (RabbitMQ) |
+| notification-service | 8083 | notification_db | E-posta gönderir (RabbitMQ), inbox ile duplicate korumalı |
 | common | - | - | Ortak olay sınıfları + outbox/inbox kodu |
+| api-gateway | 8080 | - | Tek giriş noktası, HTTP isteklerini servislere yönlendirir |
 
 ## 2. Çalıştırma
 
@@ -53,6 +54,7 @@ mvn -pl notification-service spring-boot:run
 mvn -pl inventory-service spring-boot:run
 mvn -pl payment-service spring-boot:run
 mvn -pl order-service spring-boot:run
+mvn -pl api-gateway spring-boot:run
 ```
 
 RabbitMQ paneli: http://localhost:15672 (guest / guest)
@@ -101,6 +103,9 @@ Burada **choreography** kullanıldı: merkezi bir yönetici yok, her servis bir 
 
 "Stok yok" ve "ödeme limiti aşıldı" gibi **iş hataları** exception değil, olaydır (`StockRejected`, `PaymentFailed`). "Veritabanı düştü" gibi **teknik hatalar** ise exception'dır, retry ve DLT ile yönetilir.
 
+### Zaman aşımı (timeout)
+Bir sipariş belirli süre `PENDING` kalırsa (ör. payment-service kapalıysa), `PendingOrderTimeoutJob` onu iptal eder, `order-timed-out` olayını yayınlar ve inventory-service ayırdığı stoğu geri bırakır (telafi). Süre `order.timeout.minutes` ayarından değişir.
+
 ## 5. Outbox nasıl çalışıyor?
 
 Sorun: "veritabanına yaz + Kafka'ya gönder" iki ayrı işlemdir. Arada çökersek sipariş var ama mesaj yok (ya da tersi) olur.
@@ -121,6 +126,8 @@ Her consumer şunu yapar, hepsi **tek transaction'da**:
 
 İş yarıda patlarsa transaction geri alınır, "işlendi" kaydı da silinir. Mesaj tekrar gelince baştan düzgün işlenir.
 
+`notification-service` de aynı inbox'ı kullanır (RabbitMQ'dan gelen mesajlar için). Aynı e-posta komutu iki kez gelirse ikincisi atlanır.
+
 ## 7. Nerede neden Kafka, nerede neden RabbitMQ?
 
 | Mesaj | Broker | Neden |
@@ -131,7 +138,7 @@ Her consumer şunu yapar, hepsi **tek transaction'da**:
 **Saga olayları neden Kafka?**
 - **Aynı olayı birden fazla servis dinleyebilir.** `payment-failed` olayını hem order-service (siparişi iptal et) hem inventory-service (stoğu geri bırak) alır. Kafka'da her servis kendi consumer group'u ile olayın kendi kopyasını okur, birbirini etkilemez.
 - **Olaylar silinmez.** Mesajlar belirli bir süre Kafka'da saklanır. Yarın yeni bir servis eklersen (ör. "günlük satış raporu servisi") geçmiş siparişleri baştan okuyabilir.
-- **Sıra korunur.** Mesaj key'i `orderId` olduğu için bir siparişin olayları hep sırayla işlenir (ör. `stock-reserved`, `payment-completed`'dan önce gelir).
+- **Sıra:** Kafka, aynı topic içinde aynı key'e sahip mesajların sırasını korur. Key `orderId` olduğu için aynı siparişin mesajları aynı partition'a gider. (Bu demoda her olay ayrı topic'tedir ve adımlar birbirini tetikler, yani sıra zaten kendiliğinden korunur. Sıra, aynı topic'e aynı siparişle ilgili birden çok olay yazıldığında asıl önem kazanır.)
 - Saga zaten bir "olay akışı"dır; Kafka'nın olay günlüğü modeli buna doğal olarak uyar.
 
 **E-posta neden RabbitMQ?**
@@ -165,7 +172,8 @@ Her consumer şunu yapar, hepsi **tek transaction'da**:
 
 - **Hibernate ddl-auto=update** kullanılıyor. Gerçek projede Flyway/Liquibase ile şema yönetilmeli. Outbox için `published_at IS NULL` filtreli bir index eklenmeli.
 - **Ortak `common` modülü:** Olay sözleşmeleri ve outbox kodu paylaşılıyor, öğrenmesi kolay olsun diye. Gerçek projelerde sözleşmeler genelde JSON Schema/Avro ve Schema Registry ile yönetilir.
-- **RabbitMQ consumer'da inbox yok:** e-postanın nadiren iki kez gitmesi kabul edildi. Kritik görevler için aynı inbox mantığı eklenebilir.
+- **E-posta gönderimi transaction dışıdır.** Servis e-postayı gönderdikten sonra ama veritabanı commit'inden önce çökerse, mesaj yeniden işlenir ve e-posta iki kez gidebilir (çok dar bir aralık). Kesin çözüm, e-posta sağlayıcısına `eventId`'yi "idempotency key" olarak göndermektir. Bu demoda sağlayıcı yok.
 - **Outbox relay tek thread, polling:** Yeterince hızlıdır, basittir. Çok yüksek hacimde Debezium (CDC) tercih edilir.
 - **Exchange/queue'lar iki serviste de tanımlı:** Kuyruk yokken gönderilen mesaj sessizce kaybolur. Bunu önlemek için yayıncı da topolojiyi tanımlar.
 - Testler yok. Sıradaki adım: Testcontainers ile Kafka/RabbitMQ/PostgreSQL entegrasyon testleri.
+- **Zaman aşımında bilinen açıklar:** Ödeme alınmış ama `payment-completed` işlenemediyse sipariş iptal olur ve müşteriye **iade** yapılması gerekir (iade adımı yok). İnventory 10 dakikadan uzun kapalı kalırsa, iptal edilmiş siparişin stoğunu sonradan ayırabilir.
