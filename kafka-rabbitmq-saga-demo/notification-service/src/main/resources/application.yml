@@ -1,0 +1,27 @@
+server:
+  port: 8083
+
+spring:
+  application:
+    name: notification-service
+  datasource:
+    url: jdbc:postgresql://localhost:5432/notification_db
+    username: postgres
+    password: postgres
+  jpa:
+    open-in-view: false
+    hibernate:
+      ddl-auto: update
+  rabbitmq:
+    host: localhost
+    port: 5672
+    username: guest
+    password: guest
+    listener:
+      simple:
+        default-requeue-rejected: false   # hatalı mesaj kuyruğa geri dönmez, dead letter'a gider
+        retry:
+          enabled: true                   # önce 3 kez dener (1 sn, 2 sn bekleyerek)
+          max-attempts: 3
+          initial-interval: 1000ms
+          multiplier: 2

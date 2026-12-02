@@ -1,0 +1,39 @@
+server:
+  port: 8081
+
+spring:
+  application:
+    name: order-service
+  datasource:
+    url: jdbc:postgresql://localhost:5432/orders_db
+    username: postgres
+    password: postgres
+  jpa:
+    open-in-view: false
+    hibernate:
+      ddl-auto: update          # demo için; gerçek projede Flyway/Liquibase kullan
+
+  kafka:
+    bootstrap-servers: localhost:9092
+    producer:
+      acks: all
+      properties:
+        enable.idempotence: true   # Kafka'ya retry'da duplicate yazılmaz
+    consumer:
+      group-id: order-service
+      auto-offset-reset: earliest
+      enable-auto-commit: false
+    listener:
+      ack-mode: record             # offset, listener başarıyla bitince commit edilir (at-least-once)
+
+  rabbitmq:
+    host: localhost
+    port: 5672
+    username: guest
+    password: guest
+    publisher-confirm-type: simple # broker "mesajı aldım" onayı verene kadar outbox kaydı işaretlenmez
+
+  order:
+     timeout:
+      minutes: 10
+      check-interval-ms: 60000
