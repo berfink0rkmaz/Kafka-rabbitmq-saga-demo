@@ -33,7 +33,7 @@ spring:
     password: guest
     publisher-confirm-type: simple # broker "mesajı aldım" onayı verene kadar outbox kaydı işaretlenmez
 
-  order:
-     timeout:
-      minutes: 10
-      check-interval-ms: 60000
+order:
+  timeout:
+    minutes: 10
+    check-interval-ms: 60000
